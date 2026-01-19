@@ -1,6 +1,7 @@
 package mdb
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -37,6 +38,54 @@ func TestMongoDB_ProcessValidations_HorizonsWithoutTLS(t *testing.T) {
 	rs.Spec.Connectivity.ReplicaSetHorizons = replicaSetHorizons
 	err := rs.ProcessValidationsOnReconcile(nil)
 	assert.Equal(t, "TLS must be enabled in order to use replica set horizons", err.Error())
+}
+
+func TestMongoDB_ProcessValidations_InvalidHorizonAddress(t *testing.T) {
+	tests := []struct {
+		name           string
+		invalidAddress string
+	}{
+		{
+			name:           "Empty address",
+			invalidAddress: ":27018",
+		},
+		{
+			name:           "Invalid characters in hostname",
+			invalidAddress: "my_db.com:27018",
+		},
+		{
+			name:           "Hostname too long",
+			invalidAddress: strings.Repeat("a", 256) + ":27018",
+		},
+		{
+			name:           "Label starts with hyphen",
+			invalidAddress: "-mydb.com:27018",
+		},
+		{
+			name:           "Label ends with hyphen",
+			invalidAddress: "mydb-.com:27018",
+		},
+		{
+			name:           "Uppercase letters in hostname",
+			invalidAddress: "MyDB.com:27018",
+		},
+		{
+			name:           "Consecutive dots",
+			invalidAddress: "my..db.com:27018",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			replicaSetHorizons := []MongoDBHorizonConfig{
+				{"my-horizon": tt.invalidAddress},
+			}
+			rs := NewDefaultReplicaSetBuilder().SetSecurityTLSEnabled().SetMembers(1).Build()
+			rs.Spec.Connectivity = &MongoDBConnectivity{}
+			rs.Spec.Connectivity.ReplicaSetHorizons = replicaSetHorizons
+			err := rs.ProcessValidationsOnReconcile(nil)
+			assert.Equal(t, "Horizons must have valid domain names", err.Error())
+		})
+	}
 }
 
 func TestMongoDB_ProcessValidationsOnReconcile_X509WithoutTls(t *testing.T) {
@@ -78,6 +127,88 @@ func TestMongoDB_ResourceTypeImmutable(t *testing.T) {
 	oldRs := NewReplicaSetBuilder().setType(ShardedCluster).Build()
 	_, err := newRs.ValidateUpdate(oldRs)
 	assert.Errorf(t, err, "'resourceType' cannot be changed once created")
+}
+
+func TestMongoDB_NoSimultaneousTLSDisablingAndScaling(t *testing.T) {
+	tests := []struct {
+		name                 string
+		oldTLSEnabled        bool
+		oldMembers           int
+		newTLSEnabled        bool
+		newMembers           int
+		expectError          bool
+		expectedErrorMessage string
+	}{
+		{
+			name:                 "Simultaneous TLS disabling and scaling is blocked",
+			oldTLSEnabled:        true,
+			oldMembers:           3,
+			newTLSEnabled:        false,
+			newMembers:           5,
+			expectError:          true,
+			expectedErrorMessage: "Cannot disable TLS and change member count simultaneously. Please apply these changes separately.",
+		},
+		{
+			name:          "TLS disabling without scaling is allowed",
+			oldTLSEnabled: true,
+			oldMembers:    3,
+			newTLSEnabled: false,
+			newMembers:    3,
+			expectError:   false,
+		},
+		{
+			name:          "Scaling without TLS changes is allowed",
+			oldTLSEnabled: true,
+			oldMembers:    3,
+			newTLSEnabled: true,
+			newMembers:    5,
+			expectError:   false,
+		},
+		{
+			name:          "TLS enabling with scaling is allowed",
+			oldTLSEnabled: false,
+			oldMembers:    3,
+			newTLSEnabled: true,
+			newMembers:    5,
+			expectError:   false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Build old ReplicaSet
+			oldBuilder := NewReplicaSetBuilder()
+			if tt.oldTLSEnabled {
+				oldBuilder = oldBuilder.SetSecurityTLSEnabled()
+			}
+			oldRs := oldBuilder.Build()
+			oldRs.Spec.CloudManagerConfig = &PrivateCloudConfig{
+				ConfigMapRef: ConfigMapRef{Name: "cloud-manager"},
+			}
+			oldRs.Spec.Members = tt.oldMembers
+
+			// Build new ReplicaSet
+			newBuilder := NewReplicaSetBuilder()
+			if tt.newTLSEnabled {
+				newBuilder = newBuilder.SetSecurityTLSEnabled()
+			}
+			newRs := newBuilder.Build()
+			newRs.Spec.CloudManagerConfig = &PrivateCloudConfig{
+				ConfigMapRef: ConfigMapRef{Name: "cloud-manager"},
+			}
+			newRs.Spec.Members = tt.newMembers
+
+			// Validate
+			_, err := newRs.ValidateUpdate(oldRs)
+
+			if tt.expectError {
+				require.Error(t, err)
+				assert.Equal(t, tt.expectedErrorMessage, err.Error())
+			} else {
+				assert.NoError(t, err)
+			}
+		})
+	}
 }
 
 func TestSpecProjectOnlyOneValue(t *testing.T) {
@@ -162,7 +293,7 @@ func TestReplicasetFCV(t *testing.T) {
 			name:                 "Invalid FCV value",
 			fcv:                  ptr.To("test"),
 			expectError:          true,
-			expectedErrorMessage: "invalid feature compatibility version: test, possible values are: 'AlwaysMatchVersion' or 'major.minor'",
+			expectedErrorMessage: "invalid feature compatibility version \"test\", possible values are: 'AlwaysMatchVersion' or 'major.minor'",
 		},
 		{
 			name:        "Valid FCV with specific version",
@@ -173,7 +304,13 @@ func TestReplicasetFCV(t *testing.T) {
 			name:                 "Invalid FCV - not major.minor only",
 			fcv:                  ptr.To("4.0.0"),
 			expectError:          true,
-			expectedErrorMessage: "invalid feature compatibility version: 4.0.0, possible values are: 'AlwaysMatchVersion' or 'major.minor'",
+			expectedErrorMessage: "invalid feature compatibility version \"4.0.0\", possible values are: 'AlwaysMatchVersion' or 'major.minor'",
+		},
+		{
+			name:                 "Invalid FCV - not major leading 0",
+			fcv:                  ptr.To("4.01"),
+			expectError:          true,
+			expectedErrorMessage: "invalid feature compatibility version \"4.01\": Minor number must not contain leading zeroes \"01\"",
 		},
 		{
 			name:        "Valid FCV with AlwaysMatchVersion",

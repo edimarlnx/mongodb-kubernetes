@@ -15,25 +15,10 @@ import requests
 from opentelemetry import trace
 
 from lib.base_logger import logger
-from scripts.release.agent.detect_ops_manager_changes import (
-    detect_ops_manager_changes,
-    get_all_agents_for_rebuild,
-    get_currently_used_agents,
-)
-from scripts.release.agent.validation import (
-    generate_agent_build_args,
-    generate_tools_build_args,
-)
+from scripts.release.agent.agents_to_rebuild import get_all_agents_for_rebuild, get_currently_used_agents
+from scripts.release.agent.validation import generate_agent_build_args, generate_tools_build_args
 from scripts.release.build.image_build_configuration import ImageBuildConfiguration
-from scripts.release.build.image_build_process import (
-    check_if_image_exists,
-    execute_docker_build,
-)
-from scripts.release.build.image_signing import (
-    mongodb_artifactory_login,
-    sign_image,
-    verify_signature,
-)
+from scripts.release.build.image_signing import mongodb_artifactory_login, sign_image, verify_signature
 
 TRACER = trace.get_tracer("evergreen-agent")
 
@@ -62,6 +47,7 @@ def build_image(
     Build an image, sign (optionally) it, then tag and push to all repositories in the registry list.
     """
     image_name = build_configuration.image_name()
+    builder = build_configuration.builder
     span = trace.get_current_span()
     span.set_attribute("mck.image_name", image_name)
 
@@ -77,31 +63,30 @@ def build_image(
     # Build the image once with all repository tags
     tags = []
     for registry in registries:
-        tag = f"{registry}:{build_configuration.version}"
-        if build_configuration.skip_if_exists and check_if_image_exists(tag):
+        arch_suffix = ""
+        if build_configuration.architecture_suffix and len(build_configuration.platforms) == 1:
+            arch_suffix = f"-{build_configuration.platforms[0].split("/")[1]}"
+
+        tag = f"{registry}:{build_configuration.version}{arch_suffix}"
+        if build_configuration.skip_if_exists and builder.check_if_image_exists(tag):
             logger.info(f"Image with tag {tag} already exists. Skipping it.")
         else:
             tags.append(tag)
             if build_configuration.latest_tag:
-                tags.append(f"{registry}:latest")
+                tags.append(f"{registry}:latest{arch_suffix}")
             if build_configuration.olm_tag:
                 olm_tag = create_olm_version_tag(build_configuration.version)
-                tags.append(f"{registry}:{olm_tag}")
+                tags.append(f"{registry}:{olm_tag}{arch_suffix}")
 
     if not tags:
         logger.info("All specified image tags already exist. Skipping build.")
         return
 
-    logger.info(
-        f"Building image with tags {tags} for platforms={build_configuration.platforms}, dockerfile args: {build_args}"
-    )
-
-    execute_docker_build(
+    builder.build_image(
         tags=tags,
         dockerfile=build_configuration.dockerfile_path,
         path=build_path,
         args=build_args,
-        push=True,
         platforms=build_configuration.platforms,
     )
 
@@ -334,22 +319,23 @@ def build_upgrade_hook_image(build_configuration: ImageBuildConfiguration):
 
 
 def build_agent(build_configuration: ImageBuildConfiguration):
-    """
-    Build the agent only for the latest operator for patches and operator releases.
+    """Build the agent image(s). Validation happens in pipeline.py."""
+    version = build_configuration.version
 
-    """
-    if build_configuration.all_agents:
+    if version == "all":
         agent_versions_to_build = get_all_agents_for_rebuild()
         logger.info("building all agents")
-    elif build_configuration.currently_used_agents:
+    elif version == "current":
         agent_versions_to_build = get_currently_used_agents()
-        logger.info("building current used agents")
+        logger.info("building currently used agents")
+    elif version and build_configuration.agent_tools_version:
+        agent_versions_to_build = [(version, build_configuration.agent_tools_version)]
+        logger.info(f"building agent {version} with tools {build_configuration.agent_tools_version}")
     else:
-        agent_versions_to_build = detect_ops_manager_changes()
-        logger.info("building agents for changed OM versions")
+        raise ValueError("No agent selection provided - this should be caught by pipeline.py validation")
 
     if not agent_versions_to_build:
-        logger.info("No changes detected, skipping agent build")
+        logger.warning("No agent versions found to build")
         return
 
     logger.info(f"Building Agent versions: {agent_versions_to_build}")

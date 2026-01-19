@@ -47,6 +47,7 @@ download_kind() {
 download_kubectl() {
   kubectl_version=$(curl --retry 5 -Ls https://dl.k8s.io/release/stable.txt)
   echo "Downloading kubectl ${kubectl_version}..."
+  kubectl_version=$(echo "${kubectl_version}" | tail -n1 | tr -d '\n')
 
   curl --retry 5 -LOs "https://dl.k8s.io/release/${kubectl_version}/bin/linux/${ARCH}/kubectl"
   chmod +x kubectl
@@ -55,7 +56,7 @@ download_kubectl() {
 
 download_helm() {
   echo "Downloading helm..."
-  curl -s -o helm.tar.gz -L https://get.helm.sh/helm-v3.17.1-linux-"${ARCH}"tar.gz
+  curl -s -o helm.tar.gz -L "https://get.helm.sh/helm-${HELM_VERSION}-linux-${ARCH}tar.gz"
   tar -xf helm.tar.gz 2>/dev/null
   sudo mv linux-"${ARCH}"helm /usr/local/bin/helm
   rm helm.tar.gz

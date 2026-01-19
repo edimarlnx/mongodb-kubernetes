@@ -4,13 +4,7 @@ from typing import Optional
 import pytest
 from kubernetes import client
 from kubernetes.client.rest import ApiException
-from kubetester import (
-    create_configmap,
-    create_secret,
-    delete_secret,
-    get_statefulset,
-    read_secret,
-)
+from kubetester import create_configmap, create_secret, delete_secret, get_statefulset, read_secret
 from kubetester.certs import create_mongodb_tls_certs, create_ops_manager_tls_certs
 from kubetester.kubetester import KubernetesTester, assert_container_count_with_static
 from kubetester.kubetester import fixture as yaml_fixture
@@ -20,7 +14,7 @@ from kubetester.opsmanager import MongoDBOpsManager
 from kubetester.phase import Phase
 from pytest import fixture, mark
 
-from ..conftest import APPDB_SA_NAME, OM_SA_NAME, OPERATOR_NAME
+from ..constants import APPDB_SA_NAME, OM_SA_NAME, OPERATOR_NAME
 from . import assert_secret_in_vault, run_command_in_vault, store_secret_in_vault
 
 OM_NAME = "om-basic"

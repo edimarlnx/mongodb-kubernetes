@@ -171,6 +171,13 @@ func (m *MongoDB) GetOwnerLabels() map[string]string {
 	}
 }
 
+// GetKind returns the Kind of the MongoDB resource. This is needed because
+// when objects are retrieved from the Kubernetes API, the TypeMeta
+// (which contains Kind and APIVersion) is not populated.
+func (m *MongoDB) GetKind() string {
+	return "MongoDB"
+}
+
 // GetSecretsMountedIntoDBPod returns a list of all the optional secret names that are used by this resource.
 func (m *MongoDB) GetSecretsMountedIntoDBPod() []string {
 	secrets := []string{}
@@ -243,6 +250,9 @@ func GetLastAdditionalMongodConfigByType(lastSpec *MongoDbSpec, configType Addit
 
 // GetLastAdditionalMongodConfigByType returns the last successfully achieved AdditionalMongodConfigType for the given component.
 func (m *MongoDB) GetLastAdditionalMongodConfigByType(configType AdditionalMongodConfigType) (*AdditionalMongodConfig, error) {
+	if m.Spec.GetResourceType() == ReplicaSet {
+		panic(errors.Errorf("this method cannot be used from ReplicaSet controller; use non-method GetLastAdditionalMongodConfigByType and pass lastSpec from the deployment state."))
+	}
 	if m.Spec.GetResourceType() == ShardedCluster {
 		panic(errors.Errorf("this method cannot be used from ShardedCluster controller; use non-method GetLastAdditionalMongodConfigByType and pass lastSpec from the deployment state."))
 	}
@@ -685,10 +695,10 @@ func (m *MongoDbSpec) GetClusterDomain() string {
 
 func (m *MongoDbSpec) MinimumMajorVersion() uint64 {
 	if m.FeatureCompatibilityVersion != nil && *m.FeatureCompatibilityVersion != "" {
-		fcv := *m.FeatureCompatibilityVersion
+		fcvString := *m.FeatureCompatibilityVersion
 
 		// ignore errors here as the format of FCV/version is handled by CRD validation
-		semverFcv, _ := semver.Make(fmt.Sprintf("%s.0", fcv))
+		semverFcv, _ := fcv.FeatureCompatibilityVersionToSemverFormat(fcvString)
 		return semverFcv.Major
 	}
 	semverVersion, _ := semver.Make(m.GetMongoDBVersion())
@@ -962,10 +972,10 @@ type AuthenticationRestriction struct {
 
 type Resource struct {
 	// +optional
-	Db string `json:"db"`
+	Db *string `json:"db,omitempty"`
 	// +optional
-	Collection string `json:"collection"`
-	Cluster    *bool  `json:"cluster,omitempty"`
+	Collection *string `json:"collection,omitempty"`
+	Cluster    *bool   `json:"cluster,omitempty"`
 }
 
 type Privilege struct {
@@ -1038,7 +1048,7 @@ func (a *Authentication) IsOIDCEnabled() bool {
 	return stringutil.Contains(a.GetModes(), util.OIDC)
 }
 
-// GetModes returns the modes of the Authentication instance of an empty
+// GetModes returns the modes of the Authentication instance, or an empty
 // list if it is nil
 func (a *Authentication) GetModes() []string {
 	if a == nil {
@@ -1189,6 +1199,20 @@ func (m *MongoDB) GetLastSpec() (*MongoDbSpec, error) {
 	}
 
 	return &lastSpec, nil
+}
+
+func (m *MongoDB) GetLastConfiguredRoles() ([]string, error) {
+	lastRolesStr := annotations.GetAnnotation(m, util.LastConfiguredRoles)
+	if lastRolesStr == "" {
+		return nil, nil
+	}
+
+	lastRoles := []string{}
+	if err := json.Unmarshal([]byte(lastRolesStr), &lastRoles); err != nil {
+		return nil, err
+	}
+
+	return lastRoles, nil
 }
 
 func (m *MongoDB) ServiceName() string {

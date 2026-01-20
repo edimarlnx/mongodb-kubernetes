@@ -395,6 +395,36 @@ func (r *ReplicaSetReconciler) deployAutomationConfig(ctx context.Context, mdb m
 	return ready, nil
 }
 
+// ensureScaleUpReplicaCount updates the StatefulSet replica count when scaling up.
+// This must be called before deployAutomationConfig to ensure pods exist before
+// the AutomationConfig waits for agents to reach goal state.
+func (r *ReplicaSetReconciler) ensureScaleUpReplicaCount(ctx context.Context, mdb mdbv1.MongoDBCommunity) error {
+	if !scale.IsScalingUp(&mdb) && mdb.CurrentArbiters() >= mdb.DesiredArbiters() {
+		return nil
+	}
+
+	if scale.HasZeroReplicas(&mdb) {
+		return nil
+	}
+
+	sts, err := r.client.GetStatefulSet(ctx, mdb.NamespacedName())
+	if err != nil {
+		if apiErrors.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("error getting StatefulSet: %s", err)
+	}
+
+	desiredReplicas := int32(mdb.StatefulSetReplicasThisReconciliation())
+	if *sts.Spec.Replicas >= desiredReplicas {
+		return nil
+	}
+
+	r.log.Infof("Scaling up StatefulSet replicas from %d to %d", *sts.Spec.Replicas, desiredReplicas)
+	sts.Spec.Replicas = &desiredReplicas
+	return r.client.Update(ctx, &sts)
+}
+
 // shouldRunInOrder returns true if the order of execution of the AutomationConfig & StatefulSet
 // functions should be sequential or not. A value of false indicates they will run in reversed order.
 func (r *ReplicaSetReconciler) shouldRunInOrder(ctx context.Context, mdb mdbv1.MongoDBCommunity) bool {
@@ -438,6 +468,12 @@ func (r *ReplicaSetReconciler) shouldRunInOrder(ctx context.Context, mdb mdbv1.M
 // have been successfully created. A boolean is returned indicating if the process is complete
 // and an error if there was one.
 func (r *ReplicaSetReconciler) deployMongoDBReplicaSet(ctx context.Context, mdb mdbv1.MongoDBCommunity, lastAppliedSpec *mdbv1.MongoDBCommunitySpec) (bool, error) {
+	// When scaling up, ensure StatefulSet replicas are updated first so pods exist
+	// before AutomationConfig waits for agents to reach goal state.
+	if err := r.ensureScaleUpReplicaCount(ctx, mdb); err != nil {
+		return false, err
+	}
+
 	return functions.RunSequentially(r.shouldRunInOrder(ctx, mdb),
 		func() (bool, error) {
 			return r.deployAutomationConfig(ctx, mdb, lastAppliedSpec)

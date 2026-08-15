@@ -160,7 +160,7 @@ require (
 	sigs.k8s.io/structured-merge-diff/v4 v4.6.0 // indirect
 )
 
-go 1.26.5
+go 1.26.6
 
 tool (
 	github.com/josvazg/gobump
